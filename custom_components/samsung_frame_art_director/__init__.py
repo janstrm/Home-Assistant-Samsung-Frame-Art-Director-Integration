@@ -894,7 +894,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         new_data = {**entry.data, "token": client.token}
         hass.config_entries.async_update_entry(entry, data=new_data)
 
-    entry.runtime_data = SamsungFrameRuntimeData(client=client)
+    entry.runtime_data = SamsungFrameRuntimeData(client=client, setup_data=_connection_data(entry))
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -906,26 +906,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
             entry.runtime_data = None
         raise
 
-    # Register update listener to reload entry when options change
+    # The update listener is the one place that reacts to a changed entry, reload included
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     return True
 
 
+def _connection_data(entry: SamsungFrameConfigEntry) -> dict:
+    """Return the entry's data a running client depends on, without the token it refreshes itself."""
+    return {key: value for key, value in entry.data.items() if key != "token"}
+
+
 async def async_update_options(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
-    """Update options."""
-    # Check if we need a full reload (e.g. if non-slideshow options changed)
-    # For now, we assume most option changes are slideshow related and can be hot-reloaded.
-    # If connection-critical options were in 'options', we would check them here.
+    """React to a changed config entry.
+
+    Home Assistant 2026.12 no longer accepts an update listener together with the
+    config flow's reloading helpers, so the flows only update the entry and this
+    listener decides. New connection data (reconfigure, a new address from
+    discovery, IP Control pairing) or a token from a fresh pairing reloads the
+    entry. A token the running client refreshed itself and changed options apply
+    in place, which spares the entities the "unavailable" blip of a reload.
+    """
+    runtime = entry.runtime_data
+    if runtime is None:
+        return
+    if _connection_data(entry) != runtime.setup_data or entry.data.get("token") != runtime.client.token:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+        return
 
     # Re-apply runtime client preferences
-    entry.runtime_data.client.set_resize_mode(entry.options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE))
+    runtime.client.set_resize_mode(entry.options.get(CONF_RESIZE_MODE, DEFAULT_RESIZE_MODE))
 
     # Reload slideshow timer directly
     await _reload_slideshow_timer(hass, entry)
-
-    # We do NOT request a config entry reload, which prevents the "unavailable" blip.
-    # Note: If you add options that require restart (like mac address), handle them here.
 
 
 async def _reload_slideshow_timer(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:

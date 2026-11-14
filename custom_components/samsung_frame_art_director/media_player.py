@@ -12,9 +12,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .api import DeviceUnavailableError
 from .compat import create_entry_coordinator
 from .const import CONF_DUID, DOMAIN, resolve_matte
 from .media_source import split_media_identifier
@@ -33,8 +34,16 @@ async def async_setup_entry(
     client = entry.runtime_data.client
 
     async def async_update_data():
-        """Fetch art-mode status + current artwork over a single connection."""
-        return await client.async_get_state()
+        """Fetch art-mode status + current artwork over a single connection.
+
+        A Frame that does not answer (off at the wall, a wrong address, a dropped
+        connection) is a failed update, not an unexpected error: the coordinator
+        logs it once without a traceback, and again when it recovers.
+        """
+        try:
+            return await client.async_get_state()
+        except DeviceUnavailableError as err:
+            raise UpdateFailed(str(err)) from err
 
     coordinator = create_entry_coordinator(
         hass,

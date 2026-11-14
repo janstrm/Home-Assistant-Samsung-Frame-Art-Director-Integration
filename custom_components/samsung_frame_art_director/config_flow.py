@@ -141,9 +141,11 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
                     self._port,
                     self._duid,
                 )
-                # Set unique id early; update host on duplicates
+                # Set unique id early; update host on duplicates (the entry's update listener reloads it)
                 await self.async_set_unique_id(self._duid, raise_on_progress=False)
-                self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
+                self._abort_if_unique_id_configured(
+                    updates={CONF_HOST: self._host, CONF_PORT: self._port}, reload_on_update=False
+                )
                 # If device info indicates legacy/encrypted models, offer encrypted pairing path
                 model = (self._device_info or {}).get("device", {}).get("modelName")
                 if model and isinstance(model, str) and model.upper().startswith(("H", "J")):
@@ -253,6 +255,20 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
             description_placeholders={"device": self._name or self._host},
         )
 
+    def _async_update_and_abort(self, entry: config_entries.ConfigEntry, data: dict[str, Any], reason: str):
+        """Store new data and finish the flow, leaving the reload to the entry's update listener.
+
+        Home Assistant 2026.12 rejects the flow's own reloading helpers on an entry
+        that has an update listener. A loaded entry whose data did not change is
+        still reloaded once, as the reloading helper did.
+        """
+        if (
+            not self.hass.config_entries.async_update_entry(entry, data=data)
+            and entry.state is config_entries.ConfigEntryState.LOADED
+        ):
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(reason=reason)
+
     async def async_step_reauth(self, entry_data: dict[str, Any]):
         """Handle re-authentication when the stored token is no longer valid."""
         if entry_data.get(DATA_REAUTH_CONNECTION) == REAUTH_CONNECTION_IP_CONTROL:
@@ -280,7 +296,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
             if result.result == RESULT_SUCCESS:
                 entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
                 _LOGGER.info("Reauth success: host=%s", self._host)
-                return self.async_update_reload_and_abort(entry, data={**entry.data, "token": result.token or entry.data.get("token")})
+                return self._async_update_and_abort(
+                    entry, {**entry.data, "token": result.token or entry.data.get("token")}, "reauth_successful"
+                )
             if result.result == RESULT_AUTH_MISSING:
                 errors = {"base": RESULT_AUTH_MISSING}
             elif result.result == RESULT_CANNOT_CONNECT:
@@ -333,7 +351,9 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
         self._name = dev.get("name") or props.get("fn") or "Samsung Frame"
 
         await self.async_set_unique_id(self._duid)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: self._host, CONF_PORT: self._port})
+        self._abort_if_unique_id_configured(
+            updates={CONF_HOST: self._host, CONF_PORT: self._port}, reload_on_update=False
+        )
 
         self.context["title_placeholders"] = {"device": self._name or self._host}
         return await self.async_step_discovery_confirm()
@@ -382,7 +402,7 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
                 new_data = {**entry.data, CONF_HOST: new_host, CONF_PORT: port}
                 if user_input.get(CONF_NAME):
                     new_data[CONF_NAME] = user_input[CONF_NAME]
-                return self.async_update_reload_and_abort(entry, data=new_data)
+                return self._async_update_and_abort(entry, new_data, "reconfigure_successful")
 
         schema = vol.Schema(
             {
@@ -413,14 +433,14 @@ class SamsungFrameConfigFlow(config_entries.ConfigFlow, domain="samsung_frame_ar
             except IPControlProtocolError:
                 errors = {"base": "ip_control_pairing_failed"}
             else:
-                return self.async_update_reload_and_abort(
+                return self._async_update_and_abort(
                     entry,
-                    data={
+                    {
                         **entry.data,
                         CONF_IP_CONTROL_TOKEN: token,
                         CONF_IP_CONTROL_PORT: port,
                     },
-                    reason="ip_control_pairing_successful",
+                    "ip_control_pairing_successful",
                 )
 
         return self.async_show_form(
