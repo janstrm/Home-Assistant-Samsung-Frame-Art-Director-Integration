@@ -933,22 +933,23 @@ class SamsungFrameClient:
             
         # Replaced "filtered" with new list for favorite filtering
         if source == "favorites":
-            # Filter down to only favorites
-            fav_filtered = []
-            try:
+            # Filter down to only favorites. The SQLite reads are blocking I/O,
+            # so run them in a worker thread instead of on the event loop.
+            def _fetch_favorites() -> tuple[set, set]:
                 with self._get_db() as conn:
                     cursor = conn.cursor()
-                    # Get all favorite content_ids or paths
                     rows_fav = cursor.execute("SELECT content_id FROM art_library WHERE is_favorite=1").fetchall()
-                    fav_ids = {r[0] for r in rows_fav}
                     rows_local_fav = cursor.execute("SELECT file_path FROM local_art WHERE is_favorite=1").fetchall()
-                    fav_paths = {r[0] for r in rows_local_fav}
-                    
-                    for f in filtered:
-                        if f['type'] == 'tv' and f['id'] in fav_ids:
-                            fav_filtered.append(f)
-                        elif f['type'] == 'local' and f['path'] in fav_paths:
-                            fav_filtered.append(f)
+                    return {r[0] for r in rows_fav}, {r[0] for r in rows_local_fav}
+
+            try:
+                fav_ids, fav_paths = await asyncio.to_thread(_fetch_favorites)
+                fav_filtered = []
+                for f in filtered:
+                    if f['type'] == 'tv' and f['id'] in fav_ids:
+                        fav_filtered.append(f)
+                    elif f['type'] == 'local' and f['path'] in fav_paths:
+                        fav_filtered.append(f)
                 filtered = fav_filtered
             except Exception as e:
                 _LOGGER.warning("Rotate(favorites): error filtering: %s", e)
