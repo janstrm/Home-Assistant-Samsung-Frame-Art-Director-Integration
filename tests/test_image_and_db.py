@@ -1449,3 +1449,34 @@ async def test_folder_rotation_rejects_a_prefix_collision(hass):
 
     assert await client.async_rotate_from_folder(str(outside)) is False
     client.async_upload_image.assert_not_awaited()
+
+
+async def test_rotate_favorites_reads_db_off_event_loop(hass, tmp_path):
+    """Favorite filtering must not run blocking SQLite on the event loop."""
+    db_path = tmp_path / "art.db"
+    client = SamsungFrameClient(hass, "1.2.3.4", token="token")
+    client.set_db_path(str(db_path))
+    await client.async_initialize_database()
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO art_library (content_id, on_tv, is_favorite) VALUES (?, ?, ?)",
+            [("MY-FAVORITE", 1, 1), ("MY-OTHER", 1, 0)],
+        )
+
+    loop_thread = threading.get_ident()
+    db_threads: list[int] = []
+    original_get_db = client._get_db
+
+    def _tracking_get_db():
+        db_threads.append(threading.get_ident())
+        return original_get_db()
+
+    client._get_db = _tracking_get_db
+    client._async_select_image_id = AsyncMock(return_value="MY-FAVORITE")
+
+    assert await client.async_rotate_art(source="favorites") is True
+
+    client._async_select_image_id.assert_awaited_once()
+    assert client._async_select_image_id.await_args.args[0] == "MY-FAVORITE"
+    assert db_threads, "expected the rotation to read the library DB"
+    assert loop_thread not in db_threads
