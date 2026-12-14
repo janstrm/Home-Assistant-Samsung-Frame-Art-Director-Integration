@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +22,9 @@ class SamsungFrameRuntimeData:
     coordinator: DataUpdateCoordinator[dict[str, Any]] | None = None
     timer_unsub: Callable[[], None] | None = None
     slideshow_running: bool = False
+    # The entry's data, without the token, that the running client was set up with;
+    # the update listener reloads the entry when it changes.
+    setup_data: dict[str, Any] = field(default_factory=dict)
 
 
 type SamsungFrameConfigEntry = ConfigEntry[SamsungFrameRuntimeData]
