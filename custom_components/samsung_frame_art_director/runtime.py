@@ -20,6 +20,8 @@ class SamsungFrameRuntimeData:
 
     client: SamsungFrameClient
     coordinator: DataUpdateCoordinator[dict[str, Any]] | None = None
+    # The TV was asleep or off at setup; the entry reloads once it is awake.
+    waiting_for_tv: bool = False
     timer_unsub: Callable[[], None] | None = None
     slideshow_running: bool = False
 

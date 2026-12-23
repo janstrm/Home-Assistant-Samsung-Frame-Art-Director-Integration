@@ -33,7 +33,10 @@ async def async_setup_entry(
         SamsungFrameSlideshowInterval(entry),
         SamsungFrameGalleryPage(entry),
     ]
-    if entry.options.get(CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS):
+    # Read from the TV once, when added: without it they stay unavailable.
+    if not entry.runtime_data.waiting_for_tv and entry.options.get(
+        CONF_ENABLE_ART_SETTINGS, DEFAULT_ENABLE_ART_SETTINGS
+    ):
         entities += [
             SamsungFrameBrightness(entry, client),
             SamsungFrameColorTemperature(entry, client),

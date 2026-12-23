@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
-from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .compat import create_entry_coordinator
@@ -31,9 +31,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up the Samsung Frame media player from a config entry."""
     client = entry.runtime_data.client
+    waiting_for_tv = entry.runtime_data.waiting_for_tv
 
     async def async_update_data():
         """Fetch art-mode status + current artwork over a single connection."""
+        if waiting_for_tv:
+            raise UpdateFailed("The Frame is asleep or off")
         return await client.async_get_state()
 
     coordinator = create_entry_coordinator(
@@ -46,7 +49,10 @@ async def async_setup_entry(
     )
     entry.runtime_data.coordinator = coordinator
 
-    await coordinator.async_config_entry_first_refresh()
+    if waiting_for_tv:
+        coordinator.last_update_success = False  # unavailable until the entry reloads
+    else:
+        await coordinator.async_config_entry_first_refresh()
 
     async_add_entities([SamsungFrameMediaPlayer(hass, entry, coordinator)])
     # NOTE: the set_artmode / upload_art / rotate_art_now services are registered

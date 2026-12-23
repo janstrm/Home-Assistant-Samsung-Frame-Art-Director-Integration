@@ -2,11 +2,12 @@
 
 import asyncio
 import logging
+from datetime import timedelta
 
 import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 from homeassistant.components import persistent_notification
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
@@ -60,6 +61,9 @@ from .targets import (
 
 # This integration is configured via the UI only (config entries), not YAML.
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+# How often an entry that was set up without its TV looks for it.
+WAKE_CHECK_INTERVAL = timedelta(seconds=30)
 
 
 async def async_setup(hass: HomeAssistant, config) -> bool:
@@ -780,7 +784,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
     _LOGGER.info("Setting up Samsung Frame Art Director for host=%s", entry.data.get("host"))
 
     # Import here to avoid blocking config_flow import on package import
-    from .api import AuthenticationRejectedError, SamsungFrameClient
+    from .api import AuthenticationRejectedError, DeviceUnavailableError, SamsungFrameClient
 
     # Enable verbose logs from the beginning for diagnostics
     _enable_verbose_logging()
@@ -873,17 +877,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         await client.async_initialize_database()
     except Exception as err:  # noqa: BLE001
         raise ConfigEntryNotReady(f"Library database initialization failed: {err}") from err
+
+    waiting_for_tv = False
     try:
         # Validate the saved token without opening a new pairing flow. An
         # explicit rejection, and a handshake that never completes against a
         # TV that is demonstrably reachable, both start reauth — the latter is
         # the on-screen approval dialog, which only the user can clear.
         # Genuine unreachability and missing device information remain
-        # retryable setup failures.
+        # retryable setup failures, unless the TV is asleep; see below.
         await client.async_connect_and_pair()
     except AuthenticationRejectedError as err:
         _LOGGER.debug("Client pairing failed (auth): %r", err, exc_info=True)
         raise ConfigEntryAuthFailed from err
+    except DeviceUnavailableError as err:
+        if await client.async_is_awake():
+            _LOGGER.debug("Client connect_and_pair failed on an awake TV: %r", err, exc_info=True)
+            raise ConfigEntryNotReady from err
+        # Asleep or off is a normal state of a Frame, not a setup failure. Load
+        # without the TV and reload once it is awake.
+        _LOGGER.info("Frame %s is asleep or off; waiting for it to wake: %s", client.host, err)
+        waiting_for_tv = True
     except Exception as err:  # noqa: BLE001
         _LOGGER.debug("Client connect_and_pair failed: %r", err, exc_info=True)
         raise ConfigEntryNotReady from err
@@ -894,7 +908,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
         new_data = {**entry.data, "token": client.token}
         hass.config_entries.async_update_entry(entry, data=new_data)
 
-    entry.runtime_data = SamsungFrameRuntimeData(client=client)
+    entry.runtime_data = SamsungFrameRuntimeData(client=client, waiting_for_tv=waiting_for_tv)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -908,6 +922,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungFrameConfigEntry)
 
     # Register update listener to reload entry when options change
     entry.async_on_unload(entry.add_update_listener(async_update_options))
+    if waiting_for_tv:
+        _reload_when_awake(hass, entry)
 
     return True
 
@@ -942,8 +958,6 @@ async def _reload_slideshow_timer(hass: HomeAssistant, entry: SamsungFrameConfig
 
     if interval > 0 and enabled:
         _LOGGER.info("Starting slideshow timer for %s every %s minutes", entry.title, interval)
-        from datetime import timedelta
-
         from homeassistant.helpers.event import async_track_time_interval
 
         async def _tick(now):
@@ -952,10 +966,45 @@ async def _reload_slideshow_timer(hass: HomeAssistant, entry: SamsungFrameConfig
         runtime.timer_unsub = async_track_time_interval(hass, _tick, timedelta(minutes=interval))
 
 
+def _reload_when_awake(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
+    """Reload an entry that was set up without its TV once the TV is awake.
+
+    The reload validates the saved token and reads every value as a normal setup
+    does. Two answers in a row are required, because a TV that is still booting
+    can answer REST before it accepts the authenticated channel, which looks like
+    a missing approval.
+    """
+    from homeassistant.helpers.event import async_track_time_interval
+
+    runtime = entry.runtime_data
+    was_awake = False
+
+    async def _check(_now) -> None:
+        nonlocal was_awake
+        awake = await runtime.client.async_is_awake()
+        if getattr(entry, "runtime_data", None) is not runtime:
+            return  # unloaded meanwhile
+        # Not during an Art operation, such as an upload that woke the TV, and not
+        # while the user repairs the entry: a reload would abort that flow.
+        if (
+            awake
+            and was_awake
+            and not runtime.client.art_busy
+            and not any(entry.async_get_active_flows(hass, {SOURCE_REAUTH}))
+        ):
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+        was_awake = awake
+
+    entry.async_on_unload(async_track_time_interval(hass, _check, WAKE_CHECK_INTERVAL))
+
+
 async def _run_slideshow_job(hass: HomeAssistant, entry: SamsungFrameConfigEntry) -> None:
     """Pick a random image from source_dir and upload it."""
     runtime = entry.runtime_data
     client = runtime.client
+    if runtime.waiting_for_tv:
+        _LOGGER.debug("Slideshow skipped: waiting for the TV to wake")
+        return
 
     # Skip this tick if the previous slideshow upload is still running. Uploading
     # over a slow Frame connection can take longer than an aggressive interval,

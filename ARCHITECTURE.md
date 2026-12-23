@@ -148,7 +148,8 @@ Responsibilities:
   `ConfigEntryAuthFailed` and start reauth) — that combination is the on-screen
   approval dialog, which no amount of retrying can clear. Everything else,
   including a handshake that failed after the token was accepted, stays
-  `DeviceUnavailableError` → `ConfigEntryNotReady`. The Art child normally
+  `DeviceUnavailableError` → `ConfigEntryNotReady` if the TV is awake; otherwise
+  see "Starting while the TV is asleep". The Art child normally
   uses the remote channel's port; if Samsung answers its tokenless handshake
   with `ms.channel.timeOut` or the WebSocket transport times out, startup tries
   the alternate 8001/8002 Art port and remembers it for later operations
@@ -340,9 +341,9 @@ while preserving favorites and the currently-displayed image.
    `UnauthorizedError` becomes `AuthenticationRejectedError` and then
    `ConfigEntryAuthFailed`, which starts the **reauth flow**
    (`async_step_reauth` → `async_step_reauth_confirm`) once. Offline/timeouts or
-   missing device info become `ConfigEntryNotReady`, so HA retries without an
-   approval prompt. A rotated token is persisted and the obsolete pairing file
-   is removed after successful validation.
+   missing device info on a TV that is awake become `ConfigEntryNotReady`, so HA
+   retries without an approval prompt. A rotated token is persisted and the
+   obsolete pairing file is removed after successful validation.
 
 User-entered hosts are cleaned by `_normalize_host()` (trims whitespace,
 strips a `scheme://`, path, and trailing `:port`) before probing.
@@ -357,6 +358,23 @@ response never triggers a second endpoint or approval prompt. An action token
 rejection starts Home Assistant reauth with
 `reauth_connection=ip_control`; the flow then links directly to the same safe
 pairing form instead of entering WebSocket reauth.
+
+### Starting while the TV is asleep
+
+A Frame that is asleep or off is a normal state, so it does not fail setup. When
+validation ends in `DeviceUnavailableError`, `async_is_awake()` decides: a tokenless
+REST read that must answer and, if the TV reports a `PowerState`, say `on`. An awake
+TV fails setup and Home Assistant retries it. Otherwise the entry loads with
+`runtime_data.waiting_for_tv` set:
+
+- The library, the media source and the actions work, including `power_on` and its
+  Wake-on-LAN fallback.
+- The media player is unavailable, the art preview is empty, the TV-backed settings
+  entities are not added yet, and slideshow ticks are skipped.
+- `_reload_when_awake()` repeats the check every 30 seconds and reloads the entry
+  after two positive answers in a row, unless an Art operation or a repair flow is
+  running. It never opens an authenticated channel, so it cannot raise an approval
+  prompt.
 
 ### Explicit IP Control power actions
 
