@@ -50,6 +50,8 @@ class SamsungFrameArtImage(ImageEntity):
 
     async def async_image(self) -> bytes | None:
         """Return bytes of image."""
+        if self._entry.runtime_data.waiting_for_tv:
+            return None
         _LOGGER.debug("Art Preview: fetching fresh image data")
         art_data = await self._client.async_get_current_art()
         

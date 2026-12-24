@@ -1300,6 +1300,7 @@ async def test_setup_maps_auth_and_reachability_failures_separately(
     client = MagicMock()
     client.async_initialize_database = AsyncMock()
     client.async_connect_and_pair = AsyncMock(side_effect=client_error)
+    client.async_is_awake = AsyncMock(return_value=True)  # asleep: test_sleeping_tv.py
 
     with (
         patch(

@@ -1315,6 +1315,35 @@ class SamsungFrameClient:
             f"Unable to validate saved authentication for {self._host}"
         ) from last_error
 
+    async def async_is_awake(self) -> bool:
+        """Return True if the TV answers REST and does not report standby.
+
+        Tokenless and read-only, so it can never raise an approval prompt.
+        """
+
+        def _probe(port: int) -> bool:
+            tv = self._make_tv(port=port, timeout=REACHABILITY_PROBE_TIMEOUT_SECONDS)
+            info = tv.rest_device_info()
+            device = info.get("device") if isinstance(info, dict) else None
+            # Older firmware does not report a power state.
+            state = device.get("PowerState") if isinstance(device, dict) else None
+            return str(state or "on").lower() == "on"
+
+        for port in [self._port] if self._port is not None else [8002, 8001]:
+            try:
+                return await self._async_run_blocking_contained(
+                    lambda selected_port=port: _probe(selected_port),
+                    REACHABILITY_PROBE_TIMEOUT_SECONDS,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Client: awake probe failed host=%s port=%s: %r", self._host, port, err)
+        return False
+
+    @property
+    def art_busy(self) -> bool:
+        """Return True while an Art operation is running."""
+        return self._art_lock.locked()
+
     async def _async_device_is_reachable(self, port: int) -> bool:
         """Check REST, then the Remote transport without another pairing attempt.
 
